@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Flat science sample: from a world to a cell</title>
+<style>
+  html,body{margin:0;height:100%;background:#0B1033;display:flex;align-items:center;justify-content:center;overflow:hidden}
+  canvas{max-width:100vw;max-height:100vh;display:block}
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+<script>
+/* Flat vector science sample (Kurzgesagt-style inspiration, original drawings).
+   16 s: a ringed world with a small original mascot -> continuous exponential zoom -> one cell.
+   Contract: ?aspect=16:9|9:16, ?capture=1, window.__scene = {duration,fps,width,height,renderAt,events,texts}. */
+const Q = new URLSearchParams(location.search);
+const ASPECT = Q.get('aspect') === '9:16' ? '9:16' : '16:9';
+const W = ASPECT === '9:16' ? 1080 : 1920, H = ASPECT === '9:16' ? 1920 : 1080, PORTRAIT = H > W;
+const cv = document.getElementById('stage'); cv.width = W; cv.height = H;
+const ctx = cv.getContext('2d');
+const DURATION = 16, FPS = 30;
+const SAFE = PORTRAIT ? {l:72, r:1008, t:140, b:1700} : {l:96, r:1824, t:72, b:988};
+const FONT = '"Inter","Helvetica Neue",Arial,sans-serif';
+
+// ---------- palette (see SKILL.md style bible) ----------
+const C = {
+  space0:'#0B1033', space1:'#1E1F6B', space2:'#47216F', star:'#FFF6E0',
+  nebulaPink:'#FF5DA2', nebulaCyan:'#3FD0FF',
+  planetHi:'#FFC46B', planetMid:'#FF7A59', planetLo:'#C2406E', planetShade:'#5B1F63', band:'#FF9A6B',
+  ring1:'#FFD86B', ring2:'#F7A6C1', atmo:'#63E6FF', rim:'#FFF1C9',
+  moon:'#8CF2D9', moonShade:'#3A8C8A',
+  mote:'#2EC4B6', moteHi:'#7AF0E0', moteLo:'#16807A', belly:'#E9FFF9', ink:'#14163A', bulb:'#FFE066', flame:'#FF8A3D',
+  cellBg0:'#16707A', cellBg1:'#0A2F3A', membrane:'#9FF5D5', cyto0:'#35C2B0', cyto1:'#178A86',
+  nuc0:'#FF9CC0', nuc1:'#D9487F', nucleolus:'#FFE1EC', mito:'#FFB347', mitoIn:'#E0791F', ribo:'#F7F3E3', white:'#FFFFFF'
+};
+
+// ---------- helpers ----------
+function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;}}
+const clamp=(v,a=0,b=1)=>Math.max(a,Math.min(b,v));
+const lerp=(a,b,u)=>a+(b-a)*u;
+const seg=(t,a,b)=>clamp((t-a)/(b-a));
+const easeInOut=u=>u<.5?4*u*u*u:1-Math.pow(-2*u+2,3)/2;
+const easeOut=u=>1-Math.pow(1-u,3);
+const backOut=u=>{const c=1.70158;return 1+(c+1)*Math.pow(u-1,3)+c*Math.pow(u-1,2);};
+
+const rng = mulberry32(20241214);
+const STARS = Array.from({length:220},()=>({x:rng(),y:rng(),r:0.6+rng()*2.2,ph:rng()*6.28,sp:0.6+rng()*1.8,d:0.2+rng()*0.8}));
+const DUST  = Array.from({length:70},()=>({x:rng(),y:rng(),r:2+rng()*7,ph:rng()*6.28,sp:0.1+rng()*0.3}));
+const RIBO  = Array.from({length:46},()=>({a:rng()*6.28,d:0.35+rng()*0.55,r:3+rng()*3}));
+
+let TEXTS = [];
+function label(text, x, y, {size=44, weight=800, color=C.white, align='center', alpha=1, maxW=W}={}){
+  if(alpha<=0.01) return;
+  ctx.save(); ctx.globalAlpha=alpha; ctx.font=`${weight} ${size}px ${FONT}`; ctx.textAlign=align; ctx.textBaseline='middle';
+  let s=size; while(ctx.measureText(text).width>maxW && s>18){s-=2; ctx.font=`${weight} ${s}px ${FONT}`;}
+  const w=ctx.measureText(text).width;
+  ctx.fillStyle='rgba(10,12,40,0.35)'; ctx.fillText(text,x+3,y+4);   // soft drop, no outline
+  ctx.fillStyle=color; ctx.fillText(text,x,y); ctx.restore();
+  const x0 = align==='center'?x-w/2:align==='right'?x-w:x;
+  if(alpha>=0.45) TEXTS.push({text,x:x0,y:y-s*0.6,w,h:s*1.2});
+}
+function rimArc(x,y,r,a0,a1,color,width,alpha){ctx.save();ctx.globalAlpha=alpha;ctx.strokeStyle=color;ctx.lineWidth=width;ctx.lineCap='round';ctx.beginPath();ctx.arc(x,y,r,a0,a1);ctx.stroke();ctx.restore();}
+function glow(x,y,r,color,alpha){const g=ctx.createRadialGradient(x,y,0,x,y,r);g.addColorStop(0,color);g.addColorStop(1,'rgba(0,0,0,0)');ctx.save();ctx.globalAlpha=alpha;ctx.fillStyle=g;ctx.fillRect(x-r,y-r,2*r,2*r);ctx.restore();}
+
+// ---------- layout per aspect ----------
+const L = PORTRAIT ? {
+  planet:{x:W*0.5,y:H*0.56,r:330}, mote:{x:W*0.30,y:H*0.30,s:1.15}, title:{x:W*0.5,y:250}, sub:{x:W*0.5,y:330},
+  cell:{x:W*0.5,y:H*0.52,r:360}, cellMote:{x:W*0.2,y:H*0.745,s:0.8}, cap:{x:W*0.5,y:1640}
+} : {
+  planet:{x:W*0.63,y:H*0.54,r:300}, mote:{x:W*0.17,y:H*0.6,s:1.0}, title:{x:W*0.27,y:200}, sub:{x:W*0.27,y:268},
+  cell:{x:W*0.56,y:H*0.53,r:350}, cellMote:{x:W*0.17,y:H*0.70,s:0.85}, cap:{x:W*0.5,y:935}
+};
+
+// ---------- drawing: space ----------
+function drawSpace(t, par){
+  const g=ctx.createLinearGradient(0,0,W*0.3,H); g.addColorStop(0,C.space0); g.addColorStop(0.55,C.space1); g.addColorStop(1,C.space2);
+  ctx.fillStyle=g; ctx.fillRect(0,0,W,H);
+  glow(W*0.15,H*0.2,Math.max(W,H)*0.45,C.nebulaPink,0.16);
+  glow(W*0.9,H*0.85,Math.max(W,H)*0.5,C.nebulaCyan,0.12);
+  for(const s of STARS){
+    const tw=0.55+0.45*Math.sin(t*s.sp+s.ph);
+    const x=((s.x*W - par*s.d*40)%W+W)%W, y=s.y*H;
+    ctx.globalAlpha=tw; ctx.fillStyle=C.star; ctx.beginPath(); ctx.arc(x,y,s.r,0,6.283); ctx.fill();
+    if(s.r>2.4){ctx.globalAlpha=tw*0.5; ctx.fillRect(x-s.r*3,y-0.6,s.r*6,1.2); ctx.fillRect(x-0.6,y-s.r*3,1.2,s.r*6);}
+  }
+  ctx.globalAlpha=1;
+}
+function ring(x,y,r,front,t){
+  ctx.save(); ctx.translate(x,y); ctx.rotate(-0.32); ctx.scale(1,0.26);
+  ctx.beginPath(); if(front) ctx.rect(-r*2.2,0,r*4.4,r*2.2); else ctx.rect(-r*2.2,-r*2.2,r*4.4,r*2.2); ctx.clip();
+  const bands=[[1.38,22,C.ring1,0.95],[1.55,10,C.ring2,0.85],[1.68,6,C.ring1,0.6],[1.80,3,C.white,0.5]];
+  for(const [k,w,c,a] of bands){ctx.globalAlpha=a; ctx.strokeStyle=c; ctx.lineWidth=w/0.26*0.5; ctx.beginPath(); ctx.arc(0,0,r*k,0,6.283); ctx.stroke();}
+  ctx.restore();
+}
+function drawPlanet(t){
+  const {x,y,r}=L.planet;
+  glow(x,y,r*1.6,C.atmo,0.20);
+  ring(x,y,r,false,t);
+  ctx.save(); ctx.beginPath(); ctx.arc(x,y,r,0,6.283); ctx.clip();
+  ctx.fillStyle=C.planetShade; ctx.fillRect(x-r,y-r,2*r,2*r);
+  const g=ctx.createRadialGradient(x-r*0.45,y-r*0.5,r*0.1,x-r*0.1,y-r*0.1,r*1.15);
+  g.addColorStop(0,C.planetHi); g.addColorStop(0.45,C.planetMid); g.addColorStop(1,C.planetLo);
+  ctx.fillStyle=g; ctx.beginPath(); ctx.arc(x-r*0.16,y-r*0.13,r*0.99,0,6.283); ctx.fill();
+  // drifting flat bands
+  const off=(t*18)%(r*2);
+  ctx.globalAlpha=0.35; ctx.fillStyle=C.band;
+  for(let i=-2;i<3;i++){const by=y+i*r*0.36+ Math.sin(i)*12; ctx.beginPath(); ctx.ellipse(x-r+off*0.2+i*30, by, r*1.6, r*0.07, 0,0,6.283); ctx.fill();}
+  ctx.globalAlpha=0.25; ctx.fillStyle=C.planetShade;
+  ctx.beginPath(); ctx.ellipse(x+r*0.32,y+r*0.22,r*0.16,r*0.08,0.2,0,6.283); ctx.fill(); // storm spot
+  ctx.restore();
+  rimArc(x,y,r-5,Math.PI*1.05,Math.PI*1.55,C.rim,8,0.85);   // rim highlight toward the key light
+  rimArc(x,y,r+6,Math.PI*0.05,Math.PI*0.55,C.atmo,5,0.45);  // cool bounce rim
+  ring(x,y,r,true,t);
+  // moon on an orbit
+  const a=t*0.55+1.2, mx=x+Math.cos(a)*r*1.95, my=y+Math.sin(a)*r*0.5-r*0.25, mr=r*0.13;
+  const behind=Math.sin(a)<0;
+  if(!behind || true){
+    ctx.fillStyle=C.moonShade; ctx.beginPath(); ctx.arc(mx,my,mr,0,6.283); ctx.fill();
+    ctx.fillStyle=C.moon; ctx.beginPath(); ctx.arc(mx-mr*0.18,my-mr*0.16,mr*0.92,0,6.283); ctx.fill();
+  }
+}
+
+// ---------- original mascot "Mote": a round teal probe-creature ----------
+function drawMote(x,y,s,t,{wave=0,look=0}={}){
+  ctx.save(); ctx.translate(x,y+Math.sin(t*1.8)*10*s); ctx.scale(s,s); ctx.rotate(Math.sin(t*0.9)*0.06);
+  // thruster flame
+  const fl=26+Math.sin(t*22)*6;
+  ctx.fillStyle=C.flame; ctx.beginPath(); ctx.moveTo(-18,78); ctx.quadraticCurveTo(0,78+fl*2,18,78); ctx.fill();
+  ctx.fillStyle=C.bulb; ctx.beginPath(); ctx.moveTo(-9,78); ctx.quadraticCurveTo(0,78+fl,9,78); ctx.fill();
+  // arms
+  ctx.strokeStyle=C.moteLo; ctx.lineWidth=14; ctx.lineCap='round';
+  ctx.beginPath(); ctx.moveTo(-70,10); ctx.quadraticCurveTo(-100,30,-96,58); ctx.stroke();
+  const wa=-0.9-Math.max(0,wave)*(0.6+0.4*Math.sin(t*9));
+  ctx.beginPath(); ctx.moveTo(70,10); ctx.lineTo(70+Math.cos(wa)*48,10+Math.sin(wa)*48); ctx.stroke();
+  // body
+  ctx.fillStyle=C.moteLo; ctx.beginPath(); ctx.ellipse(0,0,84,86,0,0,6.283); ctx.fill();
+  const g=ctx.createRadialGradient(-30,-36,6,-10,-10,96); g.addColorStop(0,C.moteHi); g.addColorStop(1,C.mote);
+  ctx.fillStyle=g; ctx.beginPath(); ctx.ellipse(-5,-5,78,80,0,0,6.283); ctx.fill();
+  ctx.fillStyle=C.belly; ctx.globalAlpha=0.9; ctx.beginPath(); ctx.ellipse(0,38,46,30,0,0,6.283); ctx.fill(); ctx.globalAlpha=1;
+  rimArc(-5,-5,72,Math.PI*1.1,Math.PI*1.5,C.white,6,0.7);
+  // antenna
+  ctx.strokeStyle=C.moteLo; ctx.lineWidth=6; ctx.beginPath(); ctx.moveTo(0,-82); ctx.quadraticCurveTo(10,-112,22,-122); ctx.stroke();
+  glow(22,-124,34,C.bulb,0.5+0.3*Math.sin(t*4));
+  ctx.fillStyle=C.bulb; ctx.beginPath(); ctx.arc(22,-124,11,0,6.283); ctx.fill();
+  // eyes with deterministic blink
+  const blink = (t%3.7)<0.12 ? 0.12 : 1;
+  for(const ex of [-26,26]){
+    ctx.fillStyle=C.white; ctx.beginPath(); ctx.ellipse(ex,-18,17,22*blink,0,0,6.283); ctx.fill();
+    if(blink>0.5){ctx.fillStyle=C.ink; ctx.beginPath(); ctx.arc(ex+look*6,-14,9,0,6.283); ctx.fill();
+      ctx.fillStyle=C.white; ctx.beginPath(); ctx.arc(ex+look*6+3,-18,3,0,6.283); ctx.fill();}
+  }
+  ctx.strokeStyle=C.ink; ctx.lineWidth=4; ctx.beginPath(); ctx.arc(0,8,10,0.2,Math.PI-0.2); ctx.stroke();
+  ctx.restore();
+}
+
+// ---------- cell ----------
+function blobPath(x,y,r,t,k=0.035){
+  ctx.beginPath();
+  for(let i=0;i<=96;i++){const a=i/96*6.283; const w=1+k*Math.sin(a*3+t*0.9)+k*0.7*Math.sin(a*5-t*1.3)+k*0.5*Math.sin(a*2+1.7);
+    const px=x+Math.cos(a)*r*w, py=y+Math.sin(a)*r*w*0.92; i?ctx.lineTo(px,py):ctx.moveTo(px,py);}
+  ctx.closePath();
+}
+function capsule(x,y,len,rad,ang){ctx.save();ctx.translate(x,y);ctx.rotate(ang);ctx.beginPath();ctx.moveTo(-len/2,-rad);ctx.lineTo(len/2,-rad);ctx.arc(len/2,0,rad,-Math.PI/2,Math.PI/2);ctx.lineTo(-len/2,rad);ctx.arc(-len/2,0,rad,Math.PI/2,Math.PI*1.5);ctx.closePath();ctx.restore();}
+function drawCellWorld(t, introScale){
+  const g=ctx.createRadialGradient(W/2,H/2,0,W/2,H/2,Math.max(W,H)*0.75); g.addColorStop(0,C.cellBg0); g.addColorStop(1,C.cellBg1);
+  ctx.fillStyle=g; ctx.fillRect(0,0,W,H);
+  for(const d of DUST){const x=((d.x*W+Math.sin(t*d.sp+d.ph)*40)%W+W)%W, y=((d.y*H - t*12*d.sp*3)%H+H)%H;
+    ctx.globalAlpha=0.18; ctx.fillStyle=C.membrane; ctx.beginPath(); ctx.arc(x,y,d.r,0,6.283); ctx.fill();}
+  ctx.globalAlpha=1;
+  const {x,y}=L.cell, r=L.cell.r*introScale;
+  // long soft shadow
+  ctx.save(); ctx.globalAlpha=0.25; ctx.fillStyle='#062229'; blobPath(x+r*0.08,y+r*0.12,r,t); ctx.fill(); ctx.restore();
+  ctx.fillStyle=C.membrane; blobPath(x,y,r*1.04,t); ctx.fill();
+  const cg=ctx.createRadialGradient(x-r*0.35,y-r*0.4,r*0.1,x,y,r*1.05); cg.addColorStop(0,C.cyto0); cg.addColorStop(1,C.cyto1);
+  ctx.fillStyle=cg; blobPath(x,y,r*0.97,t); ctx.fill();
+  ctx.save(); blobPath(x,y,r*0.97,t); ctx.clip();
+  for(const b of RIBO){const a=b.a+t*0.05; ctx.fillStyle=C.ribo; ctx.globalAlpha=0.7; ctx.beginPath(); ctx.arc(x+Math.cos(a)*r*b.d,y+Math.sin(a)*r*b.d*0.9,b.r*introScale,0,6.283); ctx.fill();}
+  ctx.globalAlpha=1;
+  // mitochondria
+  const mitos=[[0.42,-0.30,0.6],[-0.45,0.38,-0.4],[0.35,0.48,1.9]];
+  for(const [mx,my,ma] of mitos){const px=x+mx*r, py=y+my*r, a=ma+Math.sin(t*0.7+mx*4)*0.12;
+    ctx.fillStyle=C.mito; capsule(px,py,r*0.34,r*0.09,a); ctx.fill();
+    ctx.save(); ctx.translate(px,py); ctx.rotate(a); ctx.strokeStyle=C.mitoIn; ctx.lineWidth=Math.max(2,r*0.012); ctx.beginPath();
+    for(let i=0;i<=20;i++){const u=i/20; const xx=-r*0.14+u*r*0.28, yy=Math.sin(u*Math.PI*6)*r*0.045; i?ctx.lineTo(xx,yy):ctx.moveTo(xx,yy);} ctx.stroke(); ctx.restore();}
+  // nucleus
+  const nx=x-r*0.1, ny=y-r*0.04, nr=r*0.36;
+  const ng=ctx.createRadialGradient(nx-nr*0.4,ny-nr*0.4,nr*0.1,nx,ny,nr); ng.addColorStop(0,C.nuc0); ng.addColorStop(1,C.nuc1);
+  ctx.fillStyle=ng; blobPath(nx,ny,nr,t*1.3,0.03); ctx.fill();
+  ctx.fillStyle=C.nucleolus; ctx.beginPath(); ctx.arc(nx+nr*0.2,ny+nr*0.15,nr*0.26,0,6.283); ctx.fill();
+  rimArc(nx,ny,nr*0.92,Math.PI*1.1,Math.PI*1.5,C.white,Math.max(3,r*0.012),0.6);
+  ctx.restore();
+  rimArc(x,y,r*0.99,Math.PI*1.05,Math.PI*1.6,C.white,Math.max(4,r*0.02),0.55);
+  return {nucleus:{x:nx,y:ny-nr*0.6,r:nr}, mito:{x:x+mitos[0][0]*r,y:y+mitos[0][1]*r}};
+}
+function leader(x0,y0,x1,y1,text,alpha,align){
+  if(alpha<=0.01) return; const u=easeOut(alpha);
+  ctx.save(); ctx.globalAlpha=alpha; ctx.strokeStyle=C.white; ctx.lineWidth=4; ctx.lineCap='round';
+  ctx.beginPath(); ctx.moveTo(x0,y0); ctx.lineTo(lerp(x0,x1,u),lerp(y0,y1,u)); ctx.stroke();
+  ctx.fillStyle=C.white; ctx.beginPath(); ctx.arc(x0,y0,8,0,6.283); ctx.fill(); ctx.restore();
+  label(text, x1+(align==='left'?14:-14), y1, {size:PORTRAIT?46:42, align, alpha});
+}
+
+// ---------- shots ----------
+function renderAt(t){
+  t = ((t % DURATION) + DURATION) % DURATION; TEXTS = [];
+  ctx.setTransform(1,0,0,1,0,0); ctx.globalAlpha=1;
+  const zoomU = seg(t,6.2,9.6);
+  if(t < 9.6){
+    // world shot + exponential zoom into a point on the surface
+    const z = Math.exp(Math.log(60)*easeInOut(zoomU)*easeInOut(zoomU));
+    const tx = L.planet.x - L.planet.r*0.25, ty = L.planet.y + L.planet.r*0.05;
+    drawSpace(t, t*2 + zoomU*30);
+    ctx.save(); ctx.translate(W/2,H/2); ctx.scale(z,z); ctx.translate(-lerp(W/2,tx,easeOut(zoomU)) , -lerp(H/2,ty,easeOut(zoomU))); ctx.translate(0,0);
+    // push-in drift on the establishing shot (1.0 -> 1.04)
+    const drift = 1 + 0.04*seg(t,0,6.2);
+    ctx.translate(L.planet.x,L.planet.y); ctx.scale(drift,drift); ctx.translate(-L.planet.x,-L.planet.y);
+    drawPlanet(t);
+    ctx.restore();
+    // mascot enters with a back-out spring, leaves as the camera dives
+    const enter = backOut(seg(t,0.6,1.8)), leave = easeInOut(seg(t,6.0,7.2));
+    if(leave<1){ const m=L.mote; drawMote(lerp(-200,m.x,enter) - leave*W*0.6, m.y + leave*200, m.s*(1-leave*0.4), t, {wave:seg(t,2.2,2.6)-seg(t,4.4,4.8), look:1}); }
+    const ta = seg(t,1.0,1.6) - seg(t,5.4,6.0);
+    if(PORTRAIT){ label('Big things', L.title.x, L.title.y, {size:96, alpha:ta, maxW:SAFE.r-SAFE.l});
+                  label('are built from tiny ones', L.sub.x, L.sub.y, {size:56, weight:700, color:C.ring1, alpha:seg(t,1.5,2.1)-seg(t,5.4,6.0), maxW:SAFE.r-SAFE.l}); }
+    else { label('Big things', L.title.x, L.title.y, {size:92, alpha:ta, maxW:760});
+           label('are built from tiny ones', L.sub.x, L.sub.y, {size:52, weight:700, color:C.ring1, alpha:seg(t,1.5,2.1)-seg(t,5.4,6.0), maxW:760}); }
+    // portal wipe: the next scale grows out of the zoom point
+    const pu = seg(t,8.0,9.6);
+    if(pu>0){ const rad = easeInOut(pu)*Math.hypot(W,H)*0.6;
+      ctx.save(); ctx.beginPath(); ctx.arc(W/2,H/2,rad,0,6.283); ctx.clip(); drawCellWorld(t, lerp(0.25,1,easeOut(pu))); ctx.restore();
+      ctx.save(); ctx.globalAlpha=0.6*(1-pu); ctx.strokeStyle=C.membrane; ctx.lineWidth=10; ctx.beginPath(); ctx.arc(W/2,H/2,rad,0,6.283); ctx.stroke(); ctx.restore(); }
+  } else {
+    const k = 1 + 0.035*seg(t,9.6,16);       // slow settle push-in
+    ctx.save(); ctx.translate(L.cell.x,L.cell.y); ctx.scale(k,k); ctx.translate(-L.cell.x,-L.cell.y);
+    const a = drawCellWorld(t,1); ctx.restore();
+    const ap = (p)=>({x:L.cell.x+(p.x-L.cell.x)*k, y:L.cell.y+(p.y-L.cell.y)*k});
+    const mote = L.cellMote; drawMote(mote.x, mote.y, mote.s*backOut(seg(t,10.0,10.8)), t, {wave:seg(t,13.6,14.0), look:PORTRAIT?-1:1});
+    const n=ap(a.nucleus), m=ap(a.mito);
+    const la=seg(t,11.0,11.5)-seg(t,15.4,15.9), lb=seg(t,12.0,12.5)-seg(t,15.4,15.9);
+    if(PORTRAIT){ leader(n.x,n.y,W*0.30,H*0.25,'Nucleus',la,'right'); leader(m.x,m.y,W*0.56,H*0.30,'Mitochondrion',lb,'left'); }
+    else { leader(n.x,n.y,W*0.30,H*0.22,'Nucleus',la,'right'); leader(m.x,m.y,W*0.74,H*0.24,'Mitochondrion',lb,'left'); }
+    label('Zoom in far enough and a world becomes a cell.', L.cap.x, L.cap.y, {size:PORTRAIT?44:42, weight:600, alpha:seg(t,12.8,13.4)-seg(t,15.4,15.9), maxW:SAFE.r-SAFE.l});
+  }
+  // gentle vignette keeps edges calm
+  const v=ctx.createRadialGradient(W/2,H/2,Math.min(W,H)*0.45,W/2,H/2,Math.hypot(W,H)*0.6); v.addColorStop(0,'rgba(0,0,0,0)'); v.addColorStop(1,'rgba(5,6,30,0.35)');
+  ctx.fillStyle=v; ctx.fillRect(0,0,W,H);
+  // loop fade
+  const f = seg(t,15.5,16); if(f>0){ctx.fillStyle=`rgba(11,16,51,${f})`; ctx.fillRect(0,0,W,H);}
+  const f0 = 1-seg(t,0,0.4); if(f0>0){ctx.fillStyle=`rgba(11,16,51,${f0})`; ctx.fillRect(0,0,W,H);}
+}
+
+window.__scene = {
+  duration: DURATION, fps: FPS, width: W, height: H, renderAt,
+  ready: (document.fonts ? document.fonts.ready : Promise.resolve()),
+  events: [
+    {t:0.6, sfx:'pad_swell', gain:0.5}, {t:1.0, sfx:'soft_pop', gain:0.6}, {t:2.2, sfx:'cute_chirp', gain:0.5},
+    {t:6.2, sfx:'whoosh_zoom_long', gain:0.8}, {t:8.0, sfx:'bubble_open', gain:0.6}, {t:11.0, sfx:'ui_tick', gain:0.5},
+    {t:12.0, sfx:'ui_tick', gain:0.5}, {t:13.6, sfx:'cute_chirp', gain:0.4}
+  ],
+  texts: (t)=>{ renderAt(t); return TEXTS.slice(); }
+};
+if(Q.get('capture')!=='1'){ const t0=performance.now(); const loop=(n)=>{renderAt(((n-t0)/1000)%DURATION); requestAnimationFrame(loop);}; requestAnimationFrame(loop); }
+else renderAt(0);
+</script>
+</body>
+</html>

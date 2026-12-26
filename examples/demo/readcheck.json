@@ -1,0 +1,26 @@
+{
+  "scene": "skills/kurzgesagt-style/examples/demo/demo.html",
+  "passed": true,
+  "aspects": {
+    "16:9": {
+      "passed": true,
+      "duration": 41.5,
+      "samples": [
+        2.075,
+        6.225,
+        10.375,
+        14.525,
+        18.675,
+        22.825,
+        26.975,
+        31.125,
+        35.275,
+        39.425
+      ],
+      "text_boxes_checked": 14,
+      "min_pixel_std": 16.06,
+      "max_motion": 103.867,
+      "issues": []
+    }
+  }
+}

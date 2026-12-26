@@ -1,0 +1,521 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Demo: You are mostly red blood cells (flat vector science)</title>
+<style>
+  html,body{margin:0;height:100%;background:#0B1033;display:flex;align-items:center;justify-content:center;overflow:hidden}
+  canvas{max-width:100vw;max-height:100vh;display:block}
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+<script>
+/* kurzgesagt-style demo film (original drawings, original mascot "Mote").
+   41.5 s, 6 acts: hook (a person crumbles into 30 trillion cells) -> sort (5 in 6 are red blood cells)
+   -> exponential zoom + portal into a vessel (one disc, no nucleus) -> portal into the cell (hemoglobin, 4 O2,
+   270 million) -> turn (120-day ribbon, the cell wears out; bone marrow makes ~2 million a second)
+   -> out (pull back to the person at sunrise).
+   Scene HTML contract: ?aspect=16:9|9:16, ?capture=1, window.__scene {duration,fps,width,height,renderAt,events,texts}.
+   Designed in a 1920x1080 space; 9:16 letterboxes that space (the demo ships 16:9). Captions are NOT drawn here:
+   tools/make_demo.py burns cc.srt into the band below y 900, so nothing important is placed there. */
+const Q = new URLSearchParams(location.search);
+const ASPECT = Q.get('aspect') === '9:16' ? '9:16' : '16:9';
+const W = ASPECT === '9:16' ? 1080 : 1920, H = ASPECT === '9:16' ? 1920 : 1080;
+const cv = document.getElementById('stage'); cv.width = W; cv.height = H;
+const ctx = cv.getContext('2d');
+const DURATION = 41.5, FPS = 30;
+const DW = 1920, DH = 1080, GS = W / DW, GOY = (H - DH * GS) / 2;   // design space -> canvas
+const FONT = '"Inter","Helvetica Neue",Arial,sans-serif';
+
+const C = {
+  space0:'#0B1033', space1:'#1E1F6B', space2:'#47216F', star:'#FFF6E0', pink:'#FF5DA2', cyan:'#3FD0FF',
+  gold:'#FFD86B', cream:'#FFF1C9', white:'#FFFFFF', navy:'#14163A',
+  teal:'#2EC4B6', tealHi:'#7AF0E0', tealLo:'#16807A', mint:'#9FF5D5', orange:'#FFB347', lilac:'#B79CFF',
+  rbcHi:'#FF6B7D', rbc:'#E0283F', rbcLo:'#8E0E2E', rbcDimple:'#A8122F', pale:'#D9A3AE',
+  vessel0:'#3A0E2E', vessel1:'#7A1F45', wall:'#C4456A', wallHi:'#F07C98',
+  cyto0:'#B8264A', cyto1:'#5C0F2F', hbA:'#FF7AA8', hbAHi:'#FFB8D0', hbB:'#FF9A6B', hbBHi:'#FFCBA6', hbLo:'#7A1D4A',
+  hemeOff:'#5E0B24', hemeOn:'#FF3B4E', o2:'#CFF6FF', o2Lo:'#5BB8D6',
+  late0:'#1D0B26', late1:'#4A1640',
+  bone:'#FFF1C9', boneLo:'#E2BE8E', boneShade:'#B9875F', marrow:'#FF7AA8', marrowLo:'#C7406E',
+  sun0:'#FFB38A', sun1:'#FFD9A8', sky:'#7FD1FF', hill:'#3DBE7A', hillLo:'#24865A',
+  mote:'#2EC4B6', moteHi:'#7AF0E0', moteLo:'#16807A', belly:'#E9FFF9', bulb:'#FFE066', flame:'#FF8A3D'
+};
+
+// ---------- helpers ----------
+function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;}}
+const clamp=(v,a=0,b=1)=>Math.max(a,Math.min(b,v));
+const lerp=(a,b,u)=>a+(b-a)*u;
+const seg=(t,a,b)=>clamp((t-a)/(b-a));
+const easeInOut=u=>u<.5?4*u*u*u:1-Math.pow(-2*u+2,3)/2;
+const easeOut=u=>1-Math.pow(1-u,3);
+const easeIn=u=>u*u*u;
+const backOut=u=>{const c=1.70158;return 1+(c+1)*Math.pow(u-1,3)+c*Math.pow(u-1,2);};
+const win=(t,a,b,fi=0.4,fo=0.4)=>Math.min(seg(t,a,a+fi),1-seg(t,b-fo,b));   // fade-in / fade-out window
+function hex2rgb(h){const n=parseInt(h.slice(1),16);return[(n>>16)&255,(n>>8)&255,n&255];}
+function mix(a,b,u){const A=hex2rgb(a),B=hex2rgb(b);return`rgb(${A.map((v,i)=>Math.round(lerp(v,B[i],u))).join(',')})`;}
+const fmt=n=>Math.round(n).toLocaleString('en-US');
+
+const rng = mulberry32(7310);
+const STARS = Array.from({length:200},()=>({x:rng(),y:rng(),r:0.6+rng()*2.0,ph:rng()*6.28,sp:0.6+rng()*1.8,d:0.2+rng()*0.8}));
+
+let TEXTS = [];
+function label(text,x,y,{size=44,weight=800,color=C.white,align='center',alpha=1,maxW=1600,shadow='rgba(10,12,40,0.38)',role}={}){
+  if(alpha<=0.01) return;
+  ctx.save(); ctx.globalAlpha=clamp(alpha); ctx.font=`${weight} ${size}px ${FONT}`; ctx.textAlign=align; ctx.textBaseline='middle';
+  let s=size; while(ctx.measureText(text).width>maxW && s>18){s-=2; ctx.font=`${weight} ${s}px ${FONT}`;}
+  const w=ctx.measureText(text).width;
+  if(shadow){ctx.fillStyle=shadow; ctx.fillText(text,x+3,y+4);}
+  ctx.fillStyle=color; ctx.fillText(text,x,y);
+  const m=ctx.getTransform(); ctx.restore();
+  const x0=align==='center'?x-w/2:align==='right'?x-w:x;
+  if(alpha>=0.45){const p=m.transformPoint({x:x0,y:y-s*0.6}), q=m.transformPoint({x:x0+w,y:y+s*0.6});
+    const b={text,x:p.x,y:p.y,w:q.x-p.x,h:q.y-p.y}; if(role) b.role=role; TEXTS.push(b);}
+}
+function rimArc(x,y,r,a0,a1,color,width,alpha){ctx.save();ctx.globalAlpha=alpha;ctx.strokeStyle=color;ctx.lineWidth=width;ctx.lineCap='round';ctx.beginPath();ctx.arc(x,y,r,a0,a1);ctx.stroke();ctx.restore();}
+function glow(x,y,r,color,alpha){const g=ctx.createRadialGradient(x,y,0,x,y,r);g.addColorStop(0,color);g.addColorStop(1,'rgba(0,0,0,0)');ctx.save();ctx.globalAlpha=alpha;ctx.fillStyle=g;ctx.fillRect(x-r,y-r,2*r,2*r);ctx.restore();}
+function disc(x,y,r,c){ctx.fillStyle=c;ctx.beginPath();ctx.arc(x,y,Math.max(1e-4,r),0,6.2832);ctx.fill();}
+function camera(cx,cy,z,fx=DW/2,fy=DH/2){ctx.translate(fx,fy);ctx.scale(z,z);ctx.translate(-cx,-cy);}   // look at (cx,cy) with zoom z
+
+// ---------- the person: a simple original flat figure ----------
+function personPath(){
+  const p=new Path2D();
+  p.arc(0,-0.40,0.078,0,6.2832);
+  p.roundRect(-0.14,-0.31,0.28,0.38,0.07);
+  p.roundRect(-0.222,-0.29,0.064,0.33,0.032);
+  p.roundRect(0.158,-0.29,0.064,0.33,0.032);
+  p.roundRect(-0.128,0.0,0.112,0.44,0.05);
+  p.roundRect(0.016,0.0,0.112,0.44,0.05);
+  return p;
+}
+const PERSON = personPath();
+const FIG = {x:690, y:500, s:640};                  // figure centre and height scale (design px)
+// cells sampled inside the figure: seeded jittered grid; exactly 5 in 6 are red
+const CELLS = (()=>{
+  const off=document.createElement('canvas').getContext('2d'); const r=mulberry32(99); const pts=[];
+  const step=0.0128;
+  for(let y=-0.49;y<=0.45;y+=step) for(let x=-0.24;x<=0.24;x+=step){
+    const jx=x+(r()-0.5)*step*0.5, jy=y+(r()-0.5)*step*0.5;
+    if(off.isPointInPath(PERSON,jx,jy)) pts.push({hx:jx,hy:jy});
+  }
+  const others=[C.teal,C.gold,C.lilac,C.mint,C.orange];
+  // deterministic shuffle so the 1-in-6 non-red cells are scattered through the body
+  const order=pts.map((p,i)=>({i,k:r()})).sort((a,b)=>a.k-b.k);
+  let nr=0, no=0;
+  order.forEach((o,j)=>{const p=pts[o.i]; p.red=(j%6)!==0; p.col=p.red?C.rbc:others[j%5]; p.k=p.red?nr++:no++; p.ph=r()*6.28; p.delay=r()*0.9;});
+  return pts;
+})();
+const NRED = CELLS.filter(c=>c.red).length;
+const RED_PILE={x:700,y:470}, OTHER_PILE={x:1420,y:640}, SP=8.7;
+function pilePos(c){const P=c.red?RED_PILE:OTHER_PILE; const k=c.k+0.5, a=k*2.39996, d=Math.sqrt(k)*SP; return {x:P.x+Math.cos(a)*d,y:P.y+Math.sin(a)*d*0.96};}
+CELLS.forEach(c=>{const p=pilePos(c); c.px=p.x; c.py=p.y;});
+// the one red cell we follow: a red cell near the right edge of the red pile
+const HERO = CELLS.filter(c=>c.red).reduce((b,c)=>(Math.hypot(c.px-(RED_PILE.x+150),c.py-(RED_PILE.y-90)) < Math.hypot(b.px-(RED_PILE.x+150),b.py-(RED_PILE.y-90)))?c:b);
+
+// ---------- characters and objects ----------
+function drawMote(x,y,s,t,{wave=0,look=0,surprise=0,lookUp=0}={}){
+  ctx.save(); ctx.translate(x,y+Math.sin(t*1.8)*10*s); ctx.scale(s,s); ctx.rotate(Math.sin(t*0.9)*0.06);
+  const fl=26+Math.sin(t*22)*6;
+  ctx.fillStyle=C.flame; ctx.beginPath(); ctx.moveTo(-18,78); ctx.quadraticCurveTo(0,78+fl*2,18,78); ctx.fill();
+  ctx.fillStyle=C.bulb; ctx.beginPath(); ctx.moveTo(-9,78); ctx.quadraticCurveTo(0,78+fl,9,78); ctx.fill();
+  ctx.strokeStyle=C.moteLo; ctx.lineWidth=14; ctx.lineCap='round';
+  ctx.beginPath(); ctx.moveTo(-70,10); ctx.quadraticCurveTo(-100,30,-96,58); ctx.stroke();
+  const wa=-0.9-Math.max(0,wave)*(0.6+0.4*Math.sin(t*9));
+  ctx.beginPath(); ctx.moveTo(70,10); ctx.lineTo(70+Math.cos(wa)*48,10+Math.sin(wa)*48); ctx.stroke();
+  ctx.fillStyle=C.moteLo; ctx.beginPath(); ctx.ellipse(0,0,84,86,0,0,6.283); ctx.fill();
+  const g=ctx.createRadialGradient(-30,-36,6,-10,-10,96); g.addColorStop(0,C.moteHi); g.addColorStop(1,C.mote);
+  ctx.fillStyle=g; ctx.beginPath(); ctx.ellipse(-5,-5,78,80,0,0,6.283); ctx.fill();
+  ctx.fillStyle=C.belly; ctx.globalAlpha=0.9; ctx.beginPath(); ctx.ellipse(0,38,46,30,0,0,6.283); ctx.fill(); ctx.globalAlpha=1;
+  rimArc(-5,-5,72,Math.PI*1.1,Math.PI*1.5,C.white,6,0.7);
+  ctx.strokeStyle=C.moteLo; ctx.lineWidth=6; ctx.beginPath(); ctx.moveTo(0,-82); ctx.quadraticCurveTo(10,-112,22,-122); ctx.stroke();
+  glow(22,-124,34,C.bulb,0.5+0.3*Math.sin(t*4));
+  disc(22,-124,11,C.bulb);
+  const blink=(t%3.7)<0.12?0.12:1, es=1+0.3*surprise;
+  for(const ex of [-26,26]){
+    ctx.fillStyle=C.white; ctx.beginPath(); ctx.ellipse(ex,-18,17*es,22*blink*es,0,0,6.283); ctx.fill();
+    if(blink>0.5){disc(ex+look*6,-14-lookUp*8,9*(1-0.2*surprise),C.navy); disc(ex+look*6+3,-18-lookUp*8,3,C.white);}
+  }
+  ctx.strokeStyle=C.navy; ctx.lineWidth=4; ctx.beginPath();
+  if(surprise>0.5){ctx.ellipse(0,14,7,9,0,0,6.283);} else ctx.arc(0,8,10,0.2,Math.PI-0.2);
+  ctx.stroke(); ctx.restore();
+}
+// red blood cell: a biconcave disc. turn = tumble angle (0 face-on, pi/2 edge-on), pale/crumple age it
+function rbc(x,y,r,{turn=0,pale=0,crumple=0,t=0,rot=0}={}){
+  const sx=Math.abs(Math.cos(turn)), dim=clamp((sx-0.25)/0.75);
+  ctx.save(); ctx.translate(x,y); ctx.rotate(rot);
+  const N=64, pts=[];
+  for(let i=0;i<N;i++){const a=i/N*6.2832, v=Math.sin(a), c=Math.cos(a), sq=Math.sqrt(Math.max(0,1-v*v));
+    const hx=sx*sq+(1-sx)*0.34*sq*(0.22+1.7*v*v);
+    const k=1+crumple*(0.07*Math.sin(a*5+t*0.7)+0.05*Math.sin(a*9-1.3)+0.04*Math.sin(a*3+2));
+    pts.push([Math.sign(c||1)*hx*r*k, v*r*k]);}
+  const path=()=>{ctx.beginPath(); pts.forEach((p,i)=>i?ctx.lineTo(p[0],p[1]):ctx.moveTo(p[0],p[1])); ctx.closePath();};
+  ctx.save(); ctx.globalAlpha=0.22; ctx.translate(r*0.1,r*0.14); ctx.fillStyle='#2A0618'; path(); ctx.fill(); ctx.restore();
+  const g=ctx.createRadialGradient(-r*0.35,-r*0.4,r*0.05,0,0,r*1.05);
+  g.addColorStop(0,mix(C.rbcHi,C.pale,pale)); g.addColorStop(0.55,mix(C.rbc,C.pale,pale*0.9)); g.addColorStop(1,mix(C.rbcLo,'#8A5A66',pale));
+  ctx.fillStyle=g; path(); ctx.fill();
+  if(dim>0.02){ // the dimple: a darker centre with a lit lower-right lip
+    ctx.save(); ctx.scale(Math.max(0.05,sx),1); ctx.globalAlpha=dim;
+    const dg=ctx.createRadialGradient(-r*0.12,-r*0.14,r*0.05,0,0,r*0.55);
+    dg.addColorStop(0,mix(C.rbcDimple,'#9A6A75',pale)); dg.addColorStop(1,mix(C.rbc,C.pale,pale*0.9));
+    ctx.fillStyle=dg; ctx.beginPath(); ctx.arc(0,0,r*0.55,0,6.2832); ctx.fill();
+    ctx.globalAlpha=dim*0.5; ctx.strokeStyle=mix(C.rbcHi,C.white,0.2+pale*0.3); ctx.lineWidth=r*0.06; ctx.lineCap='round';
+    ctx.beginPath(); ctx.arc(0,0,r*0.5,Math.PI*0.05,Math.PI*0.55); ctx.stroke(); ctx.restore();
+  }
+  if(sx<0.5){ // edge-on: darken the pinched waist so the concave profile reads
+    ctx.save(); ctx.globalAlpha=(0.5-sx)*1.4; const wg=ctx.createRadialGradient(0,0,0,0,0,r*0.45); wg.addColorStop(0,mix(C.rbcLo,'#6A3A46',pale)); wg.addColorStop(1,'rgba(0,0,0,0)');
+    ctx.fillStyle=wg; ctx.beginPath(); ctx.ellipse(0,0,r*0.2,r*0.45,0,0,6.2832); ctx.fill(); ctx.restore();}
+  ctx.save(); ctx.scale(Math.max(0.3,sx),1); rimArc(0,0,r*0.9,Math.PI*1.08,Math.PI*1.52,C.cream,Math.max(1.5,r*0.06),0.75*(1-pale*0.5)*clamp(sx*1.6)); ctx.restore();
+  ctx.restore();
+}
+function o2(x,y,r,a=0.6){ctx.save();ctx.translate(x,y);ctx.rotate(a);
+  for(const d of [-0.55,0.55]){disc(d*r,0,r*0.75,C.o2Lo); disc(d*r-r*0.12,-r*0.12,r*0.62,C.o2);} rimArc(-0.55*r,0,r*0.55,Math.PI*1.1,Math.PI*1.5,C.white,Math.max(1,r*0.14),0.8); ctx.restore();}
+// hemoglobin: four subunits, each with an iron-holding heme slot (dark red empty, bright red with oxygen)
+function hb(x,y,r,t,ox=[0,0,0,0],simple=false){
+  if(simple||r<10){disc(x,y,r*0.95,'#E8577A'); if(r>4) disc(x-r*0.25,y-r*0.25,r*0.45,'#FF94B0'); return;}
+  ctx.save(); ctx.translate(x,y); ctx.rotate(Math.sin(t*0.6+x*0.01)*0.08);
+  disc(r*0.08,r*0.1,r*0.98,'rgba(60,8,30,0.25)');
+  const L=[[-1,-1,0],[1,-1,1],[1,1,0],[-1,1,1]];
+  L.forEach(([sx,sy,b],i)=>{const cx=sx*r*0.4, cy=sy*r*0.4;
+    disc(cx,cy,r*0.56,C.hbLo); disc(cx-r*0.07,cy-r*0.07,r*0.5,b?C.hbB:C.hbA); disc(cx-r*0.2,cy-r*0.2,r*0.2,b?C.hbBHi:C.hbAHi);});
+  L.forEach(([sx,sy],i)=>{const hx=sx*r*0.62, hy=sy*r*0.62, o=ox[i]||0;
+    disc(hx,hy,r*0.17,C.gold); disc(hx,hy,r*0.12,mix(C.hemeOff,C.hemeOn,o));
+    if(o>0.01){const k=backOut(o); o2(hx+sx*r*0.2,hy+sy*r*0.2,r*0.12*k,Math.atan2(sy,sx)+1.57);} });
+  rimArc(-r*0.1,-r*0.1,r*0.86,Math.PI*1.1,Math.PI*1.45,C.white,Math.max(1,r*0.035),0.6);
+  ctx.restore();
+}
+function bone(x,y,len,th){
+  // a long bone lying flat: shaft + two rounded knobs, front half cut away to show the marrow
+  ctx.save(); ctx.translate(x,y);
+  const shape=()=>{ctx.beginPath(); ctx.roundRect(-len/2,-th/2,len,th,th/2);
+    for(const sx of [-1,1]) for(const sy of [-1,1]){ctx.moveTo(sx*len/2+th*0.55,sy*th*0.42); ctx.arc(sx*len/2,sy*th*0.42,th*0.55,0,6.2832);} };
+  ctx.save(); ctx.translate(14,22); ctx.globalAlpha=0.25; ctx.fillStyle='#120414'; shape(); ctx.fill(); ctx.restore();
+  ctx.fillStyle=C.boneLo; shape(); ctx.fill();
+  ctx.save(); ctx.translate(-6,-8); ctx.fillStyle=C.bone; ctx.scale(0.985,0.95); shape(); ctx.fill(); ctx.restore();
+  // marrow cavity
+  ctx.fillStyle=C.marrowLo; ctx.beginPath(); ctx.roundRect(-len*0.42,-th*0.28,len*0.84,th*0.56,th*0.28); ctx.fill();
+  ctx.fillStyle=C.marrow; ctx.beginPath(); ctx.roundRect(-len*0.42+6,-th*0.28+4,len*0.84-12,th*0.56-14,th*0.26); ctx.fill();
+  const r=mulberry32(5); for(let i=0;i<34;i++){const px=(-0.4+r()*0.8)*len, py=(-0.2+r()*0.38)*th; disc(px,py,4+r()*10,'rgba(199,64,110,0.55)');}
+  rimArc(-len*0.36,0,th*0.5,Math.PI*1.15,Math.PI*1.45,C.white,5,0.0);
+  ctx.strokeStyle=C.white; ctx.globalAlpha=0.6; ctx.lineWidth=6; ctx.lineCap='round';
+  ctx.beginPath(); ctx.moveTo(-len*0.38,-th/2+8); ctx.lineTo(len*0.38,-th/2+8); ctx.stroke();
+  ctx.restore();
+}
+
+// ---------- backgrounds ----------
+function spaceBg(t,warm=0){
+  const g=ctx.createLinearGradient(0,0,DW*0.3,DH); g.addColorStop(0,C.space0); g.addColorStop(0.55,C.space1); g.addColorStop(1,C.space2);
+  ctx.fillStyle=g; ctx.fillRect(-200,-200,DW+400,DH+400);
+  glow(DW*0.18,DH*0.2,900,C.pink,0.14+warm*0.1); glow(DW*0.9,DH*0.85,1000,C.cyan,0.10);
+  for(const s of STARS){const tw=0.5+0.5*Math.sin(t*s.sp+s.ph); ctx.globalAlpha=tw*0.9; disc(s.x*DW,s.y*DH,s.r,C.star);}
+  ctx.globalAlpha=1;
+}
+function vesselBg(t,flow){
+  const g=ctx.createLinearGradient(0,0,0,DH); g.addColorStop(0,C.vessel0); g.addColorStop(0.5,C.vessel1); g.addColorStop(1,C.vessel0);
+  ctx.fillStyle=g; ctx.fillRect(-200,-200,DW+400,DH+400);
+  glow(DW*0.5,DH*0.45,900,'#FF5D7A',0.16);
+  // vessel walls: rows of flat bumps scrolling past (parallax)
+  for(const [y,dir,sc,par] of [[120,1,1,0.5],[860,-1,1,0.5]]){
+    ctx.fillStyle=C.wall;
+    for(let i=-2;i<16;i++){const x=((i*150 - flow*par)%(150*16)+150*16)%(150*16)-150; ctx.beginPath(); ctx.ellipse(x,y,110,70+12*Math.sin(i*1.7),0,0,6.2832); ctx.fill();}
+    ctx.fillStyle=C.wallHi; ctx.globalAlpha=0.5;
+    for(let i=-2;i<16;i++){const x=((i*150 - flow*par)%(150*16)+150*16)%(150*16)-150; ctx.beginPath(); ctx.ellipse(x-20,y-dir*14,60,16,0,0,6.2832); ctx.fill();}
+    ctx.globalAlpha=1;
+  }
+}
+const FLOW = Array.from({length:46},(_,i)=>{const r=mulberry32(300+i); const layer=i<22?0:(i<38?1:2); return {x:r()*2400,y:200+r()*640,layer,turn:r()*3,spin:0.3+r()*0.8,rot:r()*6};});
+function flowCells(t,flow,layers){
+  for(const c of FLOW){ if(!layers.includes(c.layer)) continue;
+    const sp=[0.35,0.7,1.25][c.layer], r=[26,46,82][c.layer];
+    const x=((c.x+flow*sp)%2600+2600)%2600-340;
+    ctx.save(); if(c.layer===0) ctx.globalAlpha=0.55;
+    rbc(x,c.y+Math.sin(t*0.8+c.x)*12,r,{turn:c.turn+t*c.spin,rot:c.rot,t});
+    ctx.restore();
+  }
+}
+function cytoBg(t){
+  const g=ctx.createRadialGradient(DW/2,DH/2,0,DW/2,DH/2,1100); g.addColorStop(0,C.cyto0); g.addColorStop(1,C.cyto1);
+  ctx.fillStyle=g; ctx.fillRect(-200,-200,DW+400,DH+400);
+}
+const BGHB = Array.from({length:40},(_,i)=>{const r=mulberry32(900+i); return {x:r()*DW,y:r()*DH,r:30+r()*40,ph:r()*6};});
+
+// ---------- acts ----------
+function actPerson(t){   // 0 - 11.6 : hook + sort, then zoom into one red cell
+  const zoomU=seg(t,9.9,12.4);
+  const z0=1+0.05*seg(t,0,5)-0.05*seg(t,5,7.5);
+  const ez=Math.exp(Math.log(70)*easeInOut(zoomU));
+  ctx.save();
+  spaceBg(t);
+  // camera: gentle push, then exponential zoom into the hero cell
+  const tx=lerp(DW/2,HERO.px,easeOut(seg(t,9.6,11))), ty=lerp(DH/2,HERO.py,easeOut(seg(t,9.6,11)));
+  camera(tx,ty,z0*ez);
+  glow(FIG.x,FIG.y,620,C.pink,0.18*(1-seg(t,5,7)));
+  const solid=1-seg(t,1.0,1.7);
+  if(solid>0){ // the person, flat with a rim light
+    ctx.save(); ctx.translate(FIG.x,FIG.y); const pop=backOut(seg(t,0.05,0.7)); ctx.scale(FIG.s*pop,FIG.s*pop);
+    ctx.globalAlpha=solid; ctx.fillStyle='#5B3FA8'; ctx.fill(PERSON);
+    ctx.save(); ctx.translate(-0.012,-0.012); ctx.fillStyle='#8C6CF0'; ctx.fill(PERSON); ctx.restore();
+    ctx.restore();
+  }
+  const crumble=easeOut(seg(t,1.0,2.4));
+  if(crumble>0){
+    for(const c of CELLS){
+      const u=easeInOut(seg(t,5.0+c.delay,6.6+c.delay));
+      const hx=FIG.x+c.hx*FIG.s, hy=FIG.y+c.hy*FIG.s;
+      // a little breathing jiggle once they are cells
+      const jx=Math.sin(t*1.7+c.ph)*2.2*crumble, jy=Math.cos(t*1.3+c.ph)*2.2*crumble;
+      const mx=(hx+c.px)/2 + (c.red?-1:1)*Math.sin(c.ph)*60, my=(hy+c.py)/2 - 80*Math.cos(c.ph);
+      const x=(1-u)*(1-u)*hx+2*(1-u)*u*mx+u*u*c.px+jx, y=(1-u)*(1-u)*hy+2*(1-u)*u*my+u*u*c.py+jy;
+      const rr=lerp(6.4,3.9,crumble);
+      const col=crumble<0.5?mix('#8C6CF0',c.red?C.rbc:'#7AF0E0',crumble*2):c.col;
+      if(c.red && rr*ez>14 && c===HERO){continue;}
+      disc(x,y,rr,col);
+      if(crumble>0.6) {ctx.globalAlpha=0.55; disc(x-rr*0.3,y-rr*0.3,rr*0.42,c.red?C.rbcHi:C.white); ctx.globalAlpha=1;}
+    }
+    // the hero cell becomes a real disc as the camera arrives
+    const hx=HERO.px, hy=HERO.py; const hr=3.9;
+    if(zoomU>0) rbc(hx,hy,hr*lerp(1,1.15,zoomU),{turn:0.2,t,rot:0.3});
+  }
+  ctx.restore();
+  // mascot in screen space
+  const enter=backOut(seg(t,0.4,1.3)), leave=easeInOut(seg(t,9.4,10.4));
+  if(leave<1){
+    const mx=lerp(-220,260,enter)-leave*500, my=lerp(760,700,seg(t,5,7.5));
+    drawMote(mx,my,0.82,t,{surprise:seg(t,1.5,1.8)-seg(t,3.6,4.0),look:1,wave:seg(t,8.0,8.4)-seg(t,9.4,9.8)});
+  }
+  // type: one main phrase per beat
+  const a1=win(t,1.75,5.1,0.3,0.5);
+  if(a1>0){const k=backOut(seg(t,1.75,2.3)); ctx.save(); ctx.translate(1420,420); ctx.scale(k,k);
+    label('30 trillion',0,0,{size:132,color:C.gold,alpha:a1}); ctx.restore();
+    label('cells, give or take',1420,530,{size:54,weight:700,alpha:win(t,2.3,5.1,0.4,0.5)});}
+  const a2=win(t,7.6,10.1,0.3,0.4);
+  if(a2>0){const k=backOut(seg(t,7.6,8.1)); ctx.save(); ctx.translate(1420,300); ctx.scale(k,k);
+    label('5 in 6',0,0,{size:140,color:C.gold,alpha:a2}); ctx.restore();
+    label('are red blood cells',1420,410,{size:56,weight:700,color:'#FF8FA0',alpha:win(t,8.2,10.1,0.4,0.4)});}
+  const a3=win(t,6.6,10.1,0.5,0.4);
+  if(a3>0) label('everything else',OTHER_PILE.x,OTHER_PILE.y+190,{size:36,weight:600,color:C.mint,alpha:a3*0.9});
+}
+
+function actVessel(t,local){  // the bloodstream, one hero disc
+  const flow=t*260;
+  vesselBg(t,flow);
+  flowCells(t,flow,[0,1]);
+  const grow=easeOut(seg(t,12.0,13.4));
+  const hr=lerp(60,215,grow);
+  const turn=0.15+Math.PI/2*0.92*easeInOut(seg(t,15.3,16.1))-Math.PI/2*0.92*easeInOut(seg(t,16.5,17.1));
+  const hx=960+Math.sin(t*0.7)*14, hy=470+Math.sin(t*0.9)*10;
+  // nucleus being squeezed out (a memory of how the cell matured)
+  const ej=seg(t,17.2,19.4);
+  if(ej>0 && ej<1){ const u=easeInOut(ej); const nx=hx+hr*0.7+40+u*520, ny=hy-18-u*200; ctx.globalAlpha=1-seg(t,19.0,19.4);
+    disc(nx,ny,lerp(58,48,u),'#7A2A86'); disc(nx-12,ny-12,lerp(48,38,u),'#B060C8'); ctx.globalAlpha=1; }
+  rbc(hx,hy,hr,{turn,t,rot:0.1});
+  const gh=win(t,18.0,20.2,0.4,0.4); // the empty space where a nucleus would be
+  if(gh>0){ctx.save(); ctx.globalAlpha=gh*0.9; ctx.setLineDash([14,12]); ctx.lineDashOffset=-t*30; ctx.strokeStyle=C.cream; ctx.lineWidth=5; ctx.beginPath(); ctx.arc(hx,hy,hr*0.42,0,6.2832); ctx.stroke(); ctx.restore();}
+  if(ej>0 && ej<0.3){ // the nucleus bulging out of the edge before it pops free
+    const u=ej/0.3; disc(hx+hr*0.7+u*40,hy-u*18,50*(0.6+0.4*u),'#7A2A86'); disc(hx+hr*0.7+u*40-10,hy-u*18-10,40*(0.6+0.4*u),'#B060C8'); }
+  flowCells(t,flow,[2]);
+  // labels
+  const la=win(t,13.3,15.6,0.4,0.4);
+  label('One red blood cell',960,140,{size:76,alpha:la});
+  // scale bar under the disc
+  const sb=win(t,14.2,15.7,0.4,0.4);
+  if(sb>0){ctx.save(); ctx.globalAlpha=sb; ctx.strokeStyle=C.cream; ctx.lineWidth=5; ctx.lineCap='round';
+    const w=hr*2*easeOut(seg(t,14.2,14.9)); ctx.beginPath(); ctx.moveTo(hx-w/2,hy+hr+44); ctx.lineTo(hx+w/2,hy+hr+44);
+    ctx.moveTo(hx-w/2,hy+hr+30); ctx.lineTo(hx-w/2,hy+hr+58); ctx.moveTo(hx+w/2,hy+hr+30); ctx.lineTo(hx+w/2,hy+hr+58); ctx.stroke(); ctx.restore();
+    label('about 8 micrometres',hx,hy+hr+100,{size:40,weight:700,color:C.cream,alpha:sb});}
+  const lt=win(t,15.7,17.0,0.3,0.3);
+  label('soft, pinched in the middle',960,140,{size:60,weight:700,alpha:lt});
+  const ln=win(t,18.2,20.4,0.3,0.4);
+  if(ln>0){const k=backOut(seg(t,18.2,18.7)); ctx.save(); ctx.translate(960,140); ctx.scale(k,k); label('No nucleus',0,0,{size:96,color:C.gold,alpha:ln}); ctx.restore();}
+}
+
+function actHemo(t){   // inside the cell: hemoglobin
+  cytoBg(t);
+  const out=seg(t,24.4,27.4);
+  const z=Math.exp(-Math.log(22)*easeInOut(out));      // exponential pull-out 1 -> 1/22
+  const HX=720, HY=470, R=215, SPC=R*2.3;
+  ctx.save(); camera(HX,HY,z,720,470);
+  // background drifting molecules (only while close)
+  if(z>0.5){ctx.globalAlpha=0.45*clamp((z-0.5)*2);
+    for(const b of BGHB){const x=b.x+Math.sin(t*0.4+b.ph)*20, y=b.y+Math.cos(t*0.3+b.ph)*16; if(Math.hypot(x-HX,y-HY)<R*1.6) continue; hb(x,y,b.r,t,[0,0,0,0]);}
+    ctx.globalAlpha=1;}
+  // lattice of molecules filling the cell (appears as the camera pulls out)
+  const showL=seg(t,24.3,25.0);
+  if(showL>0){
+    const cellR=R*2.3*11; // the cell disc in molecule space
+    const view=0.5/z*Math.hypot(DW,DH)+SPC;
+    const n=Math.ceil(view/SPC);
+    const simple=R*z<12;
+    ctx.globalAlpha=showL;
+    for(let j=-n;j<=n;j++) for(let i=-n;i<=n;i++){
+      if(i===0&&j===0) continue;
+      const x=HX+i*SPC+(j&1)*SPC/2, y=HY+j*SPC*0.88;
+      const d=Math.hypot(x-HX+cellR*0.32,y-HY);
+      if(d>cellR) continue;
+      const fade=clamp((cellR-d)/(SPC*1.5));
+      const o=(Math.sin(i*1.7+j*2.3)>0.2)?1:0.0;
+      ctx.globalAlpha=showL*fade;
+      hb(x,y,R*0.92,t,[o,o,o,o],simple);
+    }
+    ctx.globalAlpha=1;
+    // the cell membrane comes into view at the end of the pull-out
+    if(z<0.16){ctx.save(); ctx.globalAlpha=seg(z,0.16,0.07); ctx.strokeStyle=C.rbcHi; ctx.lineWidth=8/z;
+      ctx.beginPath(); ctx.arc(HX-cellR*0.32,HY,cellR+SPC,0,6.2832); ctx.stroke(); ctx.restore();}
+  }
+  // the hero molecule and four oxygen docking
+  const docks=[22.0,22.6,23.2,23.8];
+  const ox=docks.map(d=>seg(t,d,d+0.35));
+  hb(HX,HY,R,t,ox,R*z<12);
+  docks.forEach((d,i)=>{const u=seg(t,d-1.2,d); if(u<=0||u>=1) return;
+    const [sx,sy]=[[-1,-1],[1,-1],[1,1],[-1,1]][i]; const tx=HX+sx*R*0.82, ty=HY+sy*R*0.82;
+    const fx=HX+sx*760, fy=HY+sy*380; const e=easeOut(u);
+    o2(lerp(fx,tx,e),lerp(fy,ty,e),R*0.12*1.0,t*2+i);});
+  ctx.restore();
+  // type sits on a soft dark pool, never a box
+  const pool=Math.max(win(t,21.4,24.4,0.4,0.4),win(t,25.6,28.1,0.4,0.5));
+  if(pool>0) glow(1450,360,560,'rgba(40,4,22,0.85)',pool*0.9);
+  const n=ox.filter(v=>v>0.5).length;
+  const a=win(t,21.4,24.4,0.4,0.4);
+  if(a>0) {label(n?`${n} oxygen`:'hemoglobin',1450,330,{size:n?104:84,color:n?C.o2:C.white,alpha:a});
+           label('per molecule, at most four',1450,430,{size:44,weight:600,alpha:win(t,24.0,24.4,0.2,0.4)*0});}
+  const b=win(t,25.6,28.1,0.4,0.5);
+  if(b>0){const k=backOut(seg(t,25.6,26.1)); ctx.save(); ctx.translate(1440,330); ctx.scale(k,k);
+    label('270 million',0,0,{size:120,color:C.gold,alpha:b}); ctx.restore();
+    label('hemoglobin in every cell',1440,436,{size:50,weight:700,alpha:win(t,26.1,28.1,0.4,0.5)});}
+}
+
+function actAge(t){   // 28 - 33 : a 120-day ribbon; the cell wears out
+  const g=ctx.createLinearGradient(0,0,DW,DH); g.addColorStop(0,C.late0); g.addColorStop(1,C.late1);
+  ctx.fillStyle=g; ctx.fillRect(-200,-200,DW+400,DH+400);
+  glow(1500,420,700,C.pink,0.12+0.25*seg(t,31.9,32.2)*(1-seg(t,32.3,33)));
+  const pan=lerp(0,-40,seg(t,28,33));
+  ctx.save(); ctx.translate(pan,0);
+  const x0=260, x1=1640, y=560;
+  const grow=easeOut(seg(t,28.0,28.8));
+  ctx.fillStyle='rgba(255,241,201,0.14)'; ctx.beginPath(); ctx.roundRect(x0-30,y-26,(x1-x0+60)*grow,52,26); ctx.fill();
+  // day ticks
+  for(let d=0;d<=120;d+=30){const x=lerp(x0,x1,d/120); const a=seg(t,28.2+d/120*0.6,28.5+d/120*0.6);
+    ctx.globalAlpha=a; ctx.fillStyle=C.cream; ctx.fillRect(x-2,y-40,4,80); ctx.globalAlpha=1;
+    if(d===0||d===120) label(`day ${d}`,x,y+86,{size:36,weight:700,color:C.cream,alpha:a*0.9});}
+  // the cell rides the ribbon and ages
+  const u=easeInOut(seg(t,28.6,31.9));
+  const cx=lerp(x0,x1,u), pale=u*0.85, crumple=u*u*1.4;
+  const pop=seg(t,31.95,32.35);
+  ctx.fillStyle='rgba(255,93,162,0.35)'; ctx.beginPath(); ctx.roundRect(x0-30,y-26,(cx-x0+30)*grow,52,26); ctx.fill();
+  if(pop<1){ctx.save(); const sh=pop>0?0:0; rbc(cx,y-170+Math.sin(t*3)*6,130*(1-easeIn(pop)*0.9),{turn:0.3+u*0.5,pale,crumple,t,rot:u*2}); ctx.restore();}
+  if(pop>0){ // burst into fragments that get recycled
+    const r=mulberry32(77); for(let i=0;i<14;i++){const a=r()*6.28, d=easeOut(seg(t,31.95,33.2))*(80+r()*160);
+      ctx.globalAlpha=1-seg(t,32.4,33.2); disc(cx+Math.cos(a)*d,y-170+Math.sin(a)*d,6+r()*10,C.pale); ctx.globalAlpha=1;}}
+  ctx.restore();
+  const a=win(t,30.9,33.3,0.3,0.4);
+  if(a>0){const k=backOut(seg(t,30.9,31.4)); ctx.save(); ctx.translate(960,170); ctx.scale(k,k); label('about 4 months',0,0,{size:104,color:C.gold,alpha:a}); ctx.restore();}
+  const b=win(t,28.3,30.8,0.4,0.3);
+  label('no nucleus, no repairs',960,170,{size:72,alpha:b});
+}
+
+function actMarrow(t,dx){  // 33 - 37 : bone marrow factory
+  const g=ctx.createLinearGradient(0,0,0,DH); g.addColorStop(0,'#2B0D33'); g.addColorStop(1,'#5A1A47');
+  ctx.fillStyle=g; ctx.fillRect(-200,-200,DW+400,DH+400);
+  glow(760,560,800,C.marrow,0.16);
+  ctx.save(); ctx.translate(dx,0);
+  const k=1+0.04*seg(t,33,37.3);
+  ctx.translate(760,560); ctx.scale(k,k); ctx.translate(-760,-560);
+  bone(760,560,1060,250);
+  // new cells streaming out of the marrow, ~30 drawn per second stand in for 2 million
+  for(let i=0;i<150;i++){const r=mulberry32(4000+i); const born=33.0+i/30-0.8; const age=t-born; if(age<0||age>3.2) continue;
+    const sx=400+r()*720, sy=545+(r()-0.5)*90;
+    const u=age/3.2; const x=sx+ easeIn(u)*1500*(0.6+r()*0.6), y=sy + Math.sin(u*2.2)*(60+r()*240)*(r()<0.35?-0.5:1);
+    rbc(x,y,lerp(6,26+r()*16,clamp(age*2)),{turn:r()*3+t*(0.4+r()),t,rot:r()*6});}
+  ctx.restore();
+  const a=win(t,33.9,37.3,0.3,0.4);
+  if(a>0){const kk=backOut(seg(t,33.9,34.4)); ctx.save(); ctx.translate(760+dx,175); ctx.scale(kk,kk); label('2 million',0,0,{size:124,color:C.gold,alpha:a}); ctx.restore();
+    label('new red cells every second',760+dx,282,{size:46,weight:700,alpha:win(t,34.3,37.3,0.4,0.4)});}
+  const c=win(t,34.6,37.3,0.4,0.4);
+  if(c>0) label(`${fmt(Math.max(0,t-34.6)*2e6)} and counting`,760+dx,830,{size:38,weight:700,color:C.cream,alpha:c*0.95});
+}
+
+function actOut(t){  // 37 - 41.5 : pull back to the person at sunrise
+  const g=ctx.createLinearGradient(0,0,0,DH); g.addColorStop(0,C.sky); g.addColorStop(0.62,C.sun1); g.addColorStop(1,C.sun0);
+  ctx.fillStyle=g; ctx.fillRect(-200,-200,DW+400,DH+400);
+  const z=lerp(1.25,1.0,easeOut(seg(t,37,40)));
+  ctx.save(); camera(900,560,z);
+  glow(1500,760,760,'#FFF3C4',0.9); disc(1500,780,130,'#FFE9A8');
+  ctx.fillStyle=C.hillLo; ctx.beginPath(); ctx.ellipse(900,1260,1500,420,0,0,6.2832); ctx.fill();
+  ctx.fillStyle=C.hill; ctx.beginPath(); ctx.ellipse(860,1270,1450,400,0,0,6.2832); ctx.fill();
+  ctx.save(); ctx.translate(620,560); ctx.scale(560,560);
+  ctx.fillStyle='#3B2A78'; ctx.fill(PERSON);
+  ctx.save(); ctx.translate(-0.01,-0.01); ctx.fillStyle='#6C4FD0'; ctx.fill(PERSON); ctx.restore();
+  ctx.save(); ctx.clip(PERSON); // circulation: red cells flowing inside the body
+  for(let i=0;i<70;i++){const r=mulberry32(6000+i); const lane=r(); const ph=(t*0.12+r())%1;
+    const x=(lane<0.5?-0.09:0.09)*(lane<0.25||lane>0.75?1:0.4)+Math.sin(ph*6.28+i)*0.02, y=-0.45+ph*0.9;
+    disc(x,y,0.012,C.rbc); disc(x-0.004,y-0.004,0.005,C.rbcHi);}
+  ctx.restore(); ctx.restore();
+  ctx.restore();
+  drawMote(880,470,0.68,t,{lookUp:0,look:-1,wave:seg(t,38.2,38.6)-seg(t,40,40.4)});
+  const a=win(t,38.0,41.6,0.5,0.1);
+  if(a>0) label('always rebuilding',1390,300,{size:92,color:'#1E1F6B',alpha:a,shadow:'rgba(255,255,255,0.35)'});
+}
+
+// ---------- timeline ----------
+function renderAt(t){
+  t=((t%DURATION)+DURATION)%DURATION; TEXTS=[];
+  ctx.setTransform(1,0,0,1,0,0); ctx.globalAlpha=1; ctx.fillStyle=C.space0; ctx.fillRect(0,0,W,H);
+  ctx.setTransform(GS,0,0,GS,0,GOY);
+  ctx.save(); ctx.beginPath(); ctx.rect(0,0,DW,DH); ctx.clip();
+  let shake=0;
+  if(t>31.9&&t<32.4) shake=5*Math.sin(t*75);
+  ctx.translate(shake,shake*0.6);
+  if(t<12.6){
+    actPerson(t);
+    const pu=seg(t,11.4,12.6); // portal wipe into the bloodstream
+    if(pu>0){const rad=easeInOut(pu)*1200; ctx.save(); ctx.beginPath(); ctx.arc(DW/2,DH/2,rad,0,6.2832); ctx.clip(); actVessel(t); ctx.restore();
+      ctx.save(); ctx.globalAlpha=0.7*(1-pu); ctx.strokeStyle=C.mint; ctx.lineWidth=12; ctx.beginPath(); ctx.arc(DW/2,DH/2,rad,0,6.2832); ctx.stroke(); ctx.restore();}
+  } else if(t<21.0){
+    actVessel(t);
+    const pu=seg(t,19.9,21.0); // portal from the disc centre into the cell
+    if(pu>0){const rad=easeInOut(pu)*1250; ctx.save(); ctx.beginPath(); ctx.arc(960,470,rad,0,6.2832); ctx.clip(); actHemo(t); ctx.restore();
+      ctx.save(); ctx.globalAlpha=0.7*(1-pu); ctx.strokeStyle=C.rbcHi; ctx.lineWidth=12; ctx.beginPath(); ctx.arc(960,470,rad,0,6.2832); ctx.stroke(); ctx.restore();}
+  } else if(t<28.0){
+    actHemo(t);
+    const f=seg(t,27.6,28.0); if(f>0){ctx.fillStyle=`rgba(29,11,38,${f})`; ctx.fillRect(0,0,DW,DH);}
+  } else if(t<33.3){
+    actAge(t);
+    const w=seg(t,32.9,33.3); // whip pan to the bone
+    if(w>0){ctx.save(); ctx.translate(DW*(1-easeIn(w)),0); actMarrow(t,0); ctx.restore();}
+  } else if(t<37.6){
+    actMarrow(t,0);
+    const pu=seg(t,36.9,37.9);
+    if(pu>0){const rad=easeInOut(pu)*2300; ctx.save(); ctx.beginPath(); ctx.arc(DW+60,420,rad,0,6.2832); ctx.clip(); actOut(t); ctx.restore();}
+  } else actOut(t);
+  // whip streaks
+  const ws=win(t,32.85,33.45,0.15,0.3);
+  if(ws>0){ctx.save(); ctx.globalAlpha=ws*0.5; ctx.fillStyle=C.cream; const r=mulberry32(3); for(let i=0;i<18;i++) ctx.fillRect(r()*DW,r()*DH,300+r()*500,3+r()*5); ctx.restore();}
+  ctx.restore();
+  // vignette and soft open / close
+  ctx.setTransform(GS,0,0,GS,0,GOY);
+  const v=ctx.createRadialGradient(DW/2,DH/2,DH*0.45,DW/2,DH/2,DW*0.62); v.addColorStop(0,'rgba(0,0,0,0)'); v.addColorStop(1,'rgba(8,6,30,0.32)');
+  ctx.fillStyle=v; ctx.fillRect(0,0,DW,DH);
+  const f0=1-seg(t,0,0.35); if(f0>0){ctx.fillStyle=`rgba(11,16,51,${f0})`; ctx.fillRect(0,0,DW,DH);}
+  const f1=seg(t,40.9,41.5); if(f1>0){ctx.fillStyle=`rgba(11,16,51,${f1})`; ctx.fillRect(0,0,DW,DH);}
+}
+
+window.__scene = {
+  duration: DURATION, fps: FPS, width: W, height: H, renderAt,
+  ready: (document.fonts ? document.fonts.ready : Promise.resolve()),
+  events: [
+    {t:0.05, sfx:'pad_swell', gain:0.5}, {t:0.4, sfx:'soft_pop', gain:0.5}, {t:1.0, sfx:'pop', gain:0.5}, {t:1.75, sfx:'sub_drop', gain:0.6},
+    {t:5.0, sfx:'whoosh', gain:0.5}, {t:7.6, sfx:'soft_pop', gain:0.7}, {t:8.0, sfx:'cute_chirp', gain:0.4},
+    {t:9.7, sfx:'whoosh_zoom_long', gain:0.8}, {t:11.4, sfx:'bubble_open', gain:0.6}, {t:13.3, sfx:'ui_tick', gain:0.5},
+    {t:14.2, sfx:'ui_tick', gain:0.4}, {t:15.6, sfx:'whoosh', gain:0.4}, {t:17.1, sfx:'pop', gain:0.6}, {t:18.3, sfx:'thud', gain:0.5},
+    {t:19.9, sfx:'bubble_open', gain:0.6}, {t:22.0, sfx:'soft_pop', gain:0.5}, {t:22.6, sfx:'soft_pop', gain:0.5},
+    {t:23.2, sfx:'soft_pop', gain:0.5}, {t:23.8, sfx:'chime', gain:0.5}, {t:24.4, sfx:'whoosh_zoom_long', gain:0.6},
+    {t:25.2, sfx:'thud', gain:0.6}, {t:28.0, sfx:'swell', gain:0.4}, {t:30.9, sfx:'thud', gain:0.5}, {t:31.95, sfx:'pop', gain:0.9},
+    {t:32.85, sfx:'whoosh', gain:0.7}, {t:33.9, sfx:'thud', gain:0.6}, {t:34.6, sfx:'data_tick', gain:0.4},
+    {t:36.9, sfx:'riser', gain:0.4}, {t:38.0, sfx:'chime', gain:0.6}
+  ],
+  texts: (t)=>{ renderAt(t); return TEXTS.slice(); }
+};
+if(Q.get('capture')!=='1'){ const t0=performance.now(); const loop=(n)=>{renderAt(((n-t0)/1000)%DURATION); requestAnimationFrame(loop);}; requestAnimationFrame(loop); }
+else renderAt(0);
+</script>
+</body>
+</html>
